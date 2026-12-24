@@ -55,6 +55,8 @@
 <script>
 const fmt = (v, d=2) => v.toLocaleString('zh-CN', {minimumFractionDigits:d, maximumFractionDigits:d});
 const signed = (v, d=2) => (v > 0 ? '+' : '') + fmt(v, d);
+const dividendPnlOf = x => Number(x.dividend_pnl != null ? x.dividend_pnl : Object.values(x.dividends || {}).reduce((s, v) => s + Number(v.amount || 0), 0));
+const totalPnlOf = x => Number(x.pnl || 0) + (x.pnl_basis === 'price' ? dividendPnlOf(x) : 0);
 
 /* 女友利息：10%单利按段计息（段天数为日期差），跨年段在12-31切分归属 */
 function gfInterestByYear(flows, rate, basis, today) {
@@ -97,7 +99,7 @@ function finInterestByYear(cfg, today) {
 }
 
 /* 数据加载：localStorage 缓存优先（秒开），后台静默刷新 */
-const CACHE_KEY = 'ars_data_cache_v1';
+const CACHE_KEY = 'ars_data_cache_v2';
 const allYears = (() => { const a = []; for (let y = 2022; y <= new Date().getUTCFullYear(); y++) a.push(String(y)); return a; })();
 
 async function loadData(base) {
@@ -149,13 +151,14 @@ function main(base, yearDocs, years, gfl) {
   /* yearDocs 只含 daily_since 之后的年份，需按 fetchYears 对齐，不能按 years 下标取 */
   const since = base.daily_since || '2026';
   const fetchYears = years.filter(y => y >= since);
-  const pnlByYear = {};
+  const pnlByYear = {}, dividendByYear = {};
   years.forEach(y => {
     const doc = yearDocs[fetchYears.indexOf(y)];
     if (!doc) return;
     const cal = cals[y];
     const days = cal ? (doc.days || []).filter(x => x.date > cal.as_of) : (doc.days || []);
-    pnlByYear[y] = days.reduce((s, x) => s + x.pnl, 0);
+    dividendByYear[y] = days.reduce((s, x) => s + dividendPnlOf(x), 0);
+    pnlByYear[y] = days.reduce((s, x) => s + totalPnlOf(x), 0);
   });
 
   const ths = {...base.accounts.ths};
@@ -233,12 +236,13 @@ function main(base, yearDocs, years, gfl) {
   const rows = years.map(y => {
     const g0 = v => v == null ? `<td style="color:${GRAY}">—</td>` : `<td style="color:${up(v)}">${fmt(v)}</td>`;
     const gi = (gf.byYear[y] || 0), fi = (fin.byYear[y] || 0);
-    return `<tr><td class="b">${y}</td>${g0(aliCol[y])}${g0(cmbCol[y])}<td style="color:${up(ths[y]||0)}">${fmt(ths[y]||0,0)}</td>${g0(gross[y])}${g0(-gi)}${g0(-fi)}<td class="b" style="color:${up(net[y])}">${fmt(net[y])}</td></tr>`;
+    return `<tr><td class="b">${y}</td>${g0(aliCol[y])}${g0(cmbCol[y])}<td style="color:${up(ths[y]||0)}">${fmt(ths[y]||0,0)}</td>${g0(dividendByYear[y]||0)}${g0(gross[y])}${g0(-gi)}${g0(-fi)}<td class="b" style="color:${up(net[y])}">${fmt(net[y])}</td></tr>`;
   }).join('');
   const sumRow = (() => {
     const a = years.reduce((s,y)=>s+(aliCol[y]||0),0), c = years.reduce((s,y)=>s+(cmbCol[y]||0),0);
+    const divTotal = years.reduce((s,y)=>s+(dividendByYear[y]||0),0);
     const g0 = v => `<td style="color:${up(v)}">${fmt(v)}</td>`;
-    return `<tr class="sum"><td>总计</td>${g0(a)}${g0(c)}${g0(thsTotal)}${g0(gTot)}${g0(-gf.total)}${g0(-finTotal)}${g0(nTot)}</tr>`;
+    return `<tr class="sum"><td>总计</td>${g0(a)}${g0(c)}${g0(thsTotal)}${g0(divTotal)}${g0(gTot)}${g0(-gf.total)}${g0(-finTotal)}${g0(nTot)}</tr>`;
   })();
 
   /* 毛收益 vs 净收益柱图 */
@@ -271,10 +275,10 @@ function main(base, yearDocs, years, gfl) {
     </div>
     <div class="kpis">${kpis}</div>
 
-    <div class="card"><div class="ct"><h2>数据明细</h2><div class="d">单位：元 · 每日 ETF 盈亏自动累入同花顺（${calShown ? `校准日 ${calShown.as_of} 之后` : '按日盈亏全额累加'}）</div></div>
+    <div class="card"><div class="ct"><h2>数据明细</h2><div class="d">单位：元 · 当日盈亏仅计价格变动，ETF 分红单独列示并计入同花顺年度合计（${calShown ? `校准日 ${calShown.as_of} 之后` : '按日盈亏全额累加'}）</div></div>
       ${missYears.length ? `<div style="margin:6px 0 0;color:#B91C1C;font-size:12.5px">⚠️ ${missYears.join('、')} 年数据加载失败，该年账户与盈亏按 0 计；刷新即可恢复</div>` : ''}
       <div class="tscroll"><table>
-        <thead><tr><th>年份</th><th>支付宝</th><th>招商银行</th><th>同花顺</th><th>毛收益</th><th>女友利息</th><th>融资利息</th><th>净收益</th></tr></thead>
+        <thead><tr><th>年份</th><th>支付宝</th><th>招商银行</th><th>同花顺</th><th>其中 ETF 分红</th><th>毛收益</th><th>女友利息</th><th>融资利息</th><th>净收益</th></tr></thead>
         <tbody>${rows}${sumRow}</tbody>
       </table></div></div>
 

@@ -127,9 +127,10 @@ function render(D) {
   const mvTot = rows.reduce((s, r) => s + r.mv, 0);
   rows.forEach(r => r.weight = mvTot > 0 ? r.mv / mvTot * 100 : 0);
 
-  /* --- 盈亏：日/月取 data 里记录的 pnl；累计 = 市值 − 成本 --- */
+  /* --- 盈亏：当日 pnl 仅含价格变动；分红单独列示；累计 = 市值 − 成本 --- */
   const y = day.year;
   const dayPnl = last.pnl;
+  const dayDividend = Number(last.dividend_pnl != null ? last.dividend_pnl : Object.values(last.dividends || {}).reduce((s, v) => s + Number(v.amount || 0), 0));
   /* 当日涨跌基准：优先用日记录的 shares 快照（与 job 口径一致），无快照时退回当前持仓市值 */
   const dayMv = (last.shares && Object.keys(last.shares).length)
     ? Object.entries(last.shares).reduce((s, [c, sh]) => s + sh * (last.closes[c] || 0), 0)
@@ -177,7 +178,7 @@ function render(D) {
   const dow = new Date(TODAY + 'T12:00:00+08:00').getDay();
   const staleTag = (last.date < TODAY && dow >= 1 && dow <= 5) ? '<span class="stale">今日尚未更新</span>' : '';
   document.getElementById('top').innerHTML = [
-    { l: '当日盈亏' + staleTag, v: signed(dayPnl), c: up(dayPnl), n: '总市值 ' + fmt(mvTot) + ' · 当日 ' + pct(dayPct) },
+    { l: '当日盈亏' + staleTag, v: signed(dayPnl), c: up(dayPnl), n: '总市值 ' + fmt(mvTot) + ' · 当日 ' + pct(dayPct) + (dayDividend ? ' · 分红 ' + signed(dayDividend) + '（单独列示）' : '') },
     { l: '本人净资产', v: fmt(ownNet), c: ownNet >= 0 ? 'var(--ink)' : RED, n: '总市值 − 融资负债 − 女友负债' }
   ].map(c => `<div class="kpi"><div class="l">${c.l}</div><div class="v" style="color:${c.c}">${c.v}</div><div class="n">${c.n}${stale}</div></div>`).join('');
 
@@ -244,7 +245,7 @@ function render(D) {
 }
 
 /* --- 秒开：先画 localStorage 缓存，后台拉最新数据有变化再重绘 --- */
-const MA_CACHE = 'ma_cache_v1';
+const MA_CACHE = 'ma_cache_v2';
 function readCache() {
   try { return JSON.parse(localStorage.getItem(MA_CACHE)); } catch (e) { return null; }
 }

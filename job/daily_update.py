@@ -207,8 +207,10 @@ def ensure_push_url() -> None:
 def accounting_signature(entry: dict) -> dict:
     return {
         "pnl": round(float(entry.get("pnl") or 0), 2),
+        "pnl_basis": entry.get("pnl_basis"),
         "shares": entry.get("shares") or {},
         "snapshot_date": entry.get("snapshot_date"),
+        "dividend_pnl": round(float(entry.get("dividend_pnl") or 0), 2),
         "dividends": entry.get("dividends") or {},
     }
 
@@ -292,11 +294,13 @@ def main() -> int:
                     "amount": round(float(dps) * float(shares[code]), 2),
                 }
         dividend_pnl = sum(x["amount"] for x in dividends.values())
-        pnl = market_pnl + dividend_pnl
+        pnl = market_pnl
         entry = {"date": d, "pnl": round(pnl, 2), "closes": closes,
-                 "shares": shares, "snapshot_date": snap["effective_date"]}
+                 "shares": shares, "snapshot_date": snap["effective_date"],
+                 "pnl_basis": "price"}
         if dividends:
             entry["dividends"] = dividends
+            entry["dividend_pnl"] = round(dividend_pnl, 2)
         changed.append(entry)
         print(f"[{d}] pnl={pnl:+,.2f} market={market_pnl:+,.2f} "
               f"dividend={dividend_pnl:+,.2f} snapshot={snap['effective_date']} closes={closes}")
@@ -319,9 +323,11 @@ def main() -> int:
                  "closes": c["closes"],
                  "shares": c["shares"],
                  "snapshot_date": c["snapshot_date"],
-                 "pnl": c["pnl"]}
+                 "pnl": c["pnl"],
+                 "pnl_basis": "price"}
         if c.get("dividends"):
             entry["dividends"] = c["dividends"]
+            entry["dividend_pnl"] = c.get("dividend_pnl", sum(x["amount"] for x in c["dividends"].values()))
         if quotes and d == last_market_day:
             # 场内溢价自算（现价/IOPV−1）：{代码: 溢价率%} / {代码: IOPV}
             prem = {code: q["pct"] for code, q in quotes.items() if code in c["closes"] and "pct" in q}
@@ -335,8 +341,9 @@ def main() -> int:
             days.append(entry)
             days.sort(key=lambda x: x["date"])
             doc["days"] = days
-            doc["_comment"] = ("大账户每日ETF盈亏：pnl = Σ 当日生效快照份额×(不复权收盘−前收) "
-                               "+ 除息日每份分红×除息前份额；复投金额不参与分红收益，"
+            doc["_comment"] = ("大账户每日ETF盈亏：pnl_basis=price 表示 pnl = Σ 当日生效快照份额×"
+                               "(不复权收盘−前收)，仅表示价格盈亏；dividends / dividend_pnl 单独记录"
+                               "除息日现金分红，年度合计 = pnl + dividend_pnl。复投金额不参与分红收益，"
                                "新份额从新快照生效日起计算。")
             doc["updated_at"] = t.strftime("%Y-%m-%d %H:%M:%S")
             path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -352,7 +359,9 @@ def main() -> int:
     last_pnl = changed[-1]["pnl"]
     if written[-1] == last_market:
         extra = f"（含补录 {len(written) - 1} 天）" if len(written) > 1 else ""
-        msg = f"data: {last_market} 大账户日盈亏 {last_pnl:+,.2f}{extra}"
+        msg = f"data: {last_market} 大账户当日价格盈亏 {last_pnl:+,.2f}{extra}"
+        if changed[-1].get("dividend_pnl"):
+            msg += f"；分红 {changed[-1]['dividend_pnl']:+,.2f}"
     else:
         # 最新交易日已存在且无变化，本次只补了历史缺口
         msg = f"data: 补录 {len(written)} 天 {written[0]} ~ {written[-1]}"
