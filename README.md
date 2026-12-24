@@ -5,7 +5,7 @@
 - **数据层**：`data/` 下的 JSON，git 留痕；按用途分 4 个子目录（持仓 / 每日归档 / 成本基准 / 借款）
 - **展示层**：三个静态页（GitHub Pages 托管），打开时读 JSON 现算现渲染
 - **任务层**：两条链路写 `data/`，页面为纯展示、不参与触发：
-  - **主链路 · 云函数直写**：腾讯云函数 `etf-report` 每个交易日 15:10 跑完日报推送后，自检本仓库当日数据是否已写入（交易日、北京时间 ≥15:05、`data/daily/<year>.json` 最后日期 < 今天、GitHub 上无排队/运行中的同名任务），未写入则**自己拉不复权收盘价现算，经 GitHub Contents API 直接写仓库**——几秒内落库，push 自动触发 Pages 发布；回看最近 5 个交易日自动补漏
+  - **主链路 · 云函数直写**：腾讯云函数 `etf-report` 每个交易日 15:10 跑完日报推送后，自检本仓库当日数据是否已写入（唯一闸门：`data/daily/<year>.json` 最后日期 < 今天；交易日与时间由定时器保证），未写入则**按当日生效的持仓快照拉不复权收盘价、识别除息分红，经 GitHub Contents API 直接写仓库**——几秒内落库，push 自动触发 Pages 发布；回看最近 5 个交易日自动补漏
   - **兜底链路 · workflow**：直写失败时云函数自动 dispatch `.github/workflows/daily.yml`（`workflow_dispatch`），由 Actions 跑 `job/daily_update.py`：拉收盘价 → 追加记录 → commit + push
 
 ## 页面
@@ -20,8 +20,9 @@
 
 ```
 data/
-├── portfolio/positions.json   持仓快照（云函数自动同步，勿手改）：代码 / 名称 / 股数 / 成本 / 目标权重 / 溢价快照
-├── daily/<年>.json            每日记录：收盘价、份额快照、当日盈亏、溢价/IOPV、updated_at
+├── portfolio/positions.json   当前持仓快照（云函数自动同步，勿手改）：代码 / 名称 / 股数 / 成本 / 目标权重 / 溢价快照
+├── portfolio/position_snapshots.json  持仓生效日历史快照（云函数同步）：每日盈亏按 effective_date 取份额
+├── daily/<年>.json            每日记录：收盘价、当日生效份额、生效快照日期、分红、当日盈亏、溢价/IOPV、updated_at
 ├── costs/baseline.json        历史存量：各账户历年盈亏、同花顺校准点、融资本金与日息
 └── loan/
     ├── gf_loan.json           女友借款流水（唯一数据源）：利率、基准天数、6 笔流水
@@ -33,7 +34,8 @@ data/
 
 | 项目 | 说明 |
 |---|---|
-| 每日盈亏 | Σ 份额 × (当日收盘 − 前收)，标的 sh513870 / sh563020，份额见 `data/portfolio/positions.json` |
+| 每日盈亏 | Σ 当日生效快照份额 × (不复权收盘 − 前收) + Σ 每份分红 × 除息前份额；标的 sh513870 / sh563020，份额按 `data/portfolio/position_snapshots.json` 的 `effective_date` 选择 |
+| 分红复投 | 分红收益与复投金额解耦：除息日按除息前份额计分红；实际复投多少由新持仓快照记录，新份额从生效日起参与后续价格盈亏 |
 | 同花顺 2026 | `data/costs/baseline.json` 校准点 + 校准日之后的日盈亏合计 |
 | 2022–2025 | 直接取 `data/costs/baseline.json` 各账户存量，不逐日跟踪 |
 | 女友利息 | `data/loan/gf_loan.json` 流水，10% 单利、365 基准，按各段资金占用天数计息，前端按当天日期实时算 |
@@ -46,9 +48,9 @@ data/
 
 ## 日常操作
 
-- **持仓变动**：**单一事实源在私有仓 `etf-report` 的 `positions.json`**（与日报同款）——改那里的股数/成本并重新部署云函数，每个交易日 15:10 本文件的快照会被自动同步（shares / cost / target），**请勿手改本文件**；融资负债等敏感配置只存在于私有仓
+- **持仓变动**：**单一事实源在私有仓 `etf-report` 的 `positions.json`**（与日报同款）——改股数/成本后，必须在 `etf_cloud/` 运行 `python3 position_snapshot.py record --effective-date YYYY-MM-DD --note "说明"` 记录生效日快照，再部署云函数。当前持仓与历史快照会在 15:10 自动同步到本仓库，**请勿手改这两个文件**；融资负债等敏感配置只存在于私有仓
 - **女友借款流水**：只改 `data/loan/gf_loan.json`，三个页面都读这一份
-- **同花顺校准点**：改 `data/costs/baseline.json` 的 `ths_2026_calibration`（新快照数字 + 日期）
+- **同花顺校准点**：改 `data/costs/baseline.json` 的 `ths_calibration` 对应年份（新快照数字 + 日期）
 - **补算**：默认每次回看最近 5 个交易日（`backfill=5`），缺哪天补哪天，接口日K晚生成导致的漏记会在第二天自动补回；也可用 `--backfill N` 指定天数
 - **手动重跑**：再跑一次即可，按日期幂等覆盖；内容无变化则不提交
 

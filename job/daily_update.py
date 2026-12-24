@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data" / "daily"          # 按年归档的每日记录
 POS_FILE = ROOT / "data" / "portfolio" / "positions.json"
+SNAPSHOT_FILE = ROOT / "data" / "portfolio" / "position_snapshots.json"
 REPO = "zhanglaoliu18/annual-returns"
 TZ = timezone(timedelta(hours=8))
 
@@ -28,6 +29,10 @@ KLINE_URL = ("https://push2his.eastmoney.com/api/qt/stock/kline/get"
              "?secid={secid}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55"
              "&klt=101&fqt=0&end=20500101&lmt={n}")
 KLINE_URL_BK = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{n},"
+KLINE_QFQ_TX = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{n},qfq"
+KLINE_QFQ_EM = ("https://push2his.eastmoney.com/api/qt/stock/kline/get"
+                "?secid={secid}&fields1=f1,f2,f3&fields2=f51,f52,f53,f54,f55"
+                "&klt=101&fqt=1&end=20500101&lmt={n}")
 
 
 def now() -> datetime:
@@ -78,8 +83,61 @@ def fetch_kline(code: str, n: int = 12) -> list[dict]:
     return _kline_em(code, n)
 
 
+def fetch_kline_qfq(code: str, n: int = 90) -> list[dict]:
+    """前复权日K，仅用于识别历史除息日；价格盈亏仍用不复权。"""
+    try:
+        data = json.loads(_http_get(KLINE_QFQ_TX.format(code=code, n=n)))
+        node = data["data"][code]
+        rows = node.get("qfqday") or node.get("day") or []
+        out = [{"date": r[0], "close": float(r[2])} for r in rows if len(r) >= 3]
+        if out:
+            return out
+    except Exception as e:
+        print(f"tencent qfq kline failed ({code}): {e}, fallback to eastmoney")
+    mkt, sym = code[:2], code[2:]
+    secid = ("1." if mkt == "sh" else "0.") + sym
+    data = json.loads(_http_get(KLINE_QFQ_EM.format(secid=secid, n=n)))
+    return [{"date": r.split(",")[0], "close": float(r.split(",")[2])}
+            for r in data["data"]["klines"]]
+
+
+def infer_dividends(code: str, raw_rows: list[dict], qfq_rows: list[dict]) -> dict[str, float]:
+    """用不复权/前复权价差降幅反推历史每份分红，3 位小数噪声用双指标交叉过滤。"""
+    raw = {r["date"]: float(r["close"]) for r in raw_rows if r.get("close")}
+    qfq = {r["date"]: float(r["close"]) for r in qfq_rows if r.get("close")}
+    dates = sorted(set(raw) & set(qfq))
+    out = {}
+    for prev_day, day in zip(dates, dates[1:]):
+        rp, rc, qp, qc = raw[prev_day], raw[day], qfq[prev_day], qfq[day]
+        if min(rp, rc, qp, qc) <= 0:
+            continue
+        drop = (rp - qp) - (rc - qc)
+        if drop < 0.002:
+            continue
+        ratio_drop = rp * (1 - (rc / qc) / (rp / qp))
+        if ratio_drop <= 0 or abs(drop - ratio_drop) > 0.002:
+            continue
+        out[day] = round(drop, 3)
+    return out
+
+
 def load_positions() -> list[dict]:
     return json.load(open(POS_FILE, encoding="utf-8"))["positions"]
+
+
+def load_snapshots() -> list[dict]:
+    doc = json.load(open(SNAPSHOT_FILE, encoding="utf-8"))
+    snaps = sorted(doc.get("snapshots") or [], key=lambda x: x["effective_date"])
+    if not snaps:
+        raise ValueError("持仓历史快照为空")
+    return snaps
+
+
+def positions_for_date(snapshots: list[dict], day: str) -> dict:
+    hit = [s for s in snapshots if s["effective_date"] <= day]
+    if not hit:
+        raise ValueError(f"{day} 没有可用持仓快照")
+    return hit[-1]
 
 
 # 腾讯行情：现价 [3] / 昨收 [4] / 溢价率 [77]（仅交叉校验）/ IOPV [78]
@@ -146,6 +204,15 @@ def ensure_push_url() -> None:
         git("remote", "set-url", "origin", m)
 
 
+def accounting_signature(entry: dict) -> dict:
+    return {
+        "pnl": round(float(entry.get("pnl") or 0), 2),
+        "shares": entry.get("shares") or {},
+        "snapshot_date": entry.get("snapshot_date"),
+        "dividends": entry.get("dividends") or {},
+    }
+
+
 def main() -> int:
     dry = "--dry-run" in sys.argv
     backfill = 5
@@ -153,8 +220,13 @@ def main() -> int:
         backfill = int(sys.argv[sys.argv.index("--backfill") + 1])
 
     positions = load_positions()
+    snapshots = load_snapshots()
     t = now()
-    klines = {p["code"]: fetch_kline(p["code"]) for p in positions}
+    current_codes = [p["code"] for p in positions]
+    codes = sorted(set(current_codes) | {p["code"] for s in snapshots for p in s["positions"]})
+    klines = {c: fetch_kline(c, n=max(40, backfill + 15)) for c in codes}
+    qfq_klines = {c: fetch_kline_qfq(c, n=max(90, backfill + 30)) for c in codes}
+    dividends_by_code = {c: infer_dividends(c, klines[c], qfq_klines[c]) for c in codes}
 
     # 取各标的并集的最近 backfill 个交易日（收盘后）
     dates = sorted({k["date"] for kl in klines.values() for k in kl})
@@ -188,6 +260,8 @@ def main() -> int:
 
     changed = []
     for d in todo:
+        snap = positions_for_date(snapshots, d)
+        shares = {p["code"]: p["shares"] for p in snap["positions"]}
         closes = {}
         for code, kl in klines.items():
             hit = [k for k in kl if k["date"] == d]
@@ -195,14 +269,36 @@ def main() -> int:
                 closes[code] = hit[0]["close"]
         prev_closes = {}
         for code, kl in klines.items():
-            before = [k["date"] for k in kl if k["date"] < d]
+            before = [k for k in kl if k["date"] < d]
             if before:
-                prev_closes[code] = next(k["close"] for k in kl if k["date"] == before[-1])
+                prev_closes[code] = before[-1]["close"]
 
-        pnl = sum(p["shares"] * (closes[p["code"]] - prev_closes[p["code"]])
-                  for p in positions if p["code"] in closes and p["code"] in prev_closes)
-        changed.append({"date": d, "pnl": round(pnl, 2), "closes": closes})
-        print(f"[{d}] pnl={pnl:+,.2f} closes={closes}")
+        market_pnl = sum(float(shares[code]) * (closes[code] - prev_closes[code])
+                         for code in codes if code in closes and code in prev_closes
+                         and code in shares)
+        dividends = {}
+        for code in codes:
+            dps = dividends_by_code.get(code, {}).get(d, 0.0)
+            # 当日交易所昨收精确校准；历史日由复权因子反推。
+            q = quotes.get(code) or {}
+            if d == t.strftime("%Y-%m-%d") and q.get("prev") and code in prev_closes:
+                diff = prev_closes[code] - q["prev"]
+                if diff >= 0.0005 and diff / prev_closes[code] >= 0.0005:
+                    dps = round(diff, 4)
+            if dps > 0 and code in shares and float(shares[code]) > 0:
+                dividends[code] = {
+                    "per_share": round(float(dps), 6),
+                    "amount": round(float(dps) * float(shares[code]), 2),
+                }
+        dividend_pnl = sum(x["amount"] for x in dividends.values())
+        pnl = market_pnl + dividend_pnl
+        entry = {"date": d, "pnl": round(pnl, 2), "closes": closes,
+                 "shares": shares, "snapshot_date": snap["effective_date"]}
+        if dividends:
+            entry["dividends"] = dividends
+        changed.append(entry)
+        print(f"[{d}] pnl={pnl:+,.2f} market={market_pnl:+,.2f} "
+              f"dividend={dividend_pnl:+,.2f} snapshot={snap['effective_date']} closes={closes}")
 
     if not changed:
         print(json.dumps({"applied": False, "reason": "no new trading day"}, ensure_ascii=False))
@@ -220,8 +316,11 @@ def main() -> int:
         doc = json.load(open(path, encoding="utf-8")) if path.exists() else {"year": int(d[:4]), "days": []}
         entry = {"date": d,
                  "closes": c["closes"],
-                 "shares": {p["code"]: p["shares"] for p in positions},
+                 "shares": c["shares"],
+                 "snapshot_date": c["snapshot_date"],
                  "pnl": c["pnl"]}
+        if c.get("dividends"):
+            entry["dividends"] = c["dividends"]
         if quotes and d == last_market_day:
             # 场内溢价自算（现价/IOPV−1）：{代码: 溢价率%} / {代码: IOPV}
             prem = {code: q["pct"] for code, q in quotes.items() if code in c["closes"] and "pct" in q}
@@ -230,11 +329,14 @@ def main() -> int:
                 entry["premium"] = prem
                 entry["iopv"] = iopv
         old = next((x for x in doc["days"] if x["date"] == d), None)
-        if old != entry:
+        if old is None or accounting_signature(old) != accounting_signature(entry):
             days = [x for x in doc["days"] if x["date"] != d]
             days.append(entry)
             days.sort(key=lambda x: x["date"])
             doc["days"] = days
+            doc["_comment"] = ("大账户每日ETF盈亏：pnl = Σ 当日生效快照份额×(不复权收盘−前收) "
+                               "+ 除息日每份分红×除息前份额；复投金额不参与分红收益，"
+                               "新份额从新快照生效日起计算。")
             doc["updated_at"] = t.strftime("%Y-%m-%d %H:%M:%S")
             path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             written.append(d)

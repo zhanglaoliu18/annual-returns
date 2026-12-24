@@ -1,0 +1,45 @@
+{
+  "_comment": "持仓历史快照：每次持仓变更记录一个生效日快照，年度日盈亏按 effective_date 选择份额。",
+  "snapshots": [
+    {
+      "effective_date": "2026-11-12",
+      "recorded_at": "2026-12-24 12:00:00",
+      "source": "seed_from_daily",
+      "note": "从年度明细已有份额回填，作为 2026 校准后计算起点",
+      "positions": [
+        {
+          "code": "sh513870",
+          "alias": "纳指ETF富国",
+          "shares": 750200,
+          "cost_amount": 1365044.46
+        },
+        {
+          "code": "sh563020",
+          "alias": "红利低波ETF易方达",
+          "shares": 2498400,
+          "cost_amount": 2938720.07
+        }
+      ]
+    },
+    {
+      "effective_date": "2026-12-17",
+      "recorded_at": "2026-12-24 12:00:00",
+      "source": "seed_from_public_positions",
+      "note": "12/17 起份额变更；成本按公开仓当前快照回填",
+      "positions": [
+        {
+          "code": "sh513870",
+          "alias": "纳指ETF富国",
+          "shares": 750200,
+          "cost_amount": 1365044.46
+        },
+        {
+          "code": "sh563020",
+          "alias": "红利低波ETF易方达",
+          "shares": 2528400,
+          "cost_amount": 2944834.281396
+        }
+      ]
+    }
+  ]
+}
