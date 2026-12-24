@@ -283,8 +283,9 @@ def main() -> int:
             q = quotes.get(code) or {}
             if d == t.strftime("%Y-%m-%d") and q.get("prev") and code in prev_closes:
                 diff = prev_closes[code] - q["prev"]
-                if diff >= 0.0005 and diff / prev_closes[code] >= 0.0005:
-                    dps = round(diff, 4)
+                # 交易所昨收是权威值：未除息时也必须覆盖复权反推结果，
+                # 避免把 qfq 价格舍入噪声误记成现金分红。
+                dps = round(diff, 4) if diff >= 0.0005 and diff / prev_closes[code] >= 0.0005 else 0.0
             if dps > 0 and code in shares and float(shares[code]) > 0:
                 dividends[code] = {
                     "per_share": round(float(dps), 6),
