@@ -20,7 +20,14 @@ async function fetchJSON(url, tries = 0, opts = {}) {
   const nc = opts.noCache || window.__noCache;
   const sep = url.includes('?') ? '&' : '?';
   const b = nc ? sep + 't=' + Date.now() : '';
-  const order = opts.originFirst ? [url + b, CDN + url + b] : [CDN + url + b, url + b];
+  const cdns = [
+    'https://fastly.jsdelivr.net/gh/zhanglaoliu18/annual-returns@main/',
+    'https://gcore.jsdelivr.net/gh/zhanglaoliu18/annual-returns@main/',
+    CDN,
+  ];
+  const order = opts.originFirst
+    ? [url + b, ...cdns.map(base => base + url + b)]
+    : [...cdns.map(base => base + url + b), url + b];
   for (const u of order) {
     try {
       const r = await fetch(u, {cache: nc ? 'reload' : 'no-cache'});
