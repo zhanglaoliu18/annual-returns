@@ -11,10 +11,9 @@ const parseD = s => new Date(String(s).slice(0, 10) + 'T00:00:00Z');
 const dayDiff = (a, b) => Math.round((parseD(b) - parseD(a)) / 86400000);
 const d2s = d => d.toISOString().slice(0, 10);
 
-/* 数据取数：CDN 优先（jsDelivr 直读仓库 @main，云函数直写后 purge 即生效，
-   不依赖 Pages 部署——deploy-pages 曾连续失败导致源站数据停更）；源站备用；
-   tries 次 600ms 退避重试；失败返回 null 不抛异常。
-   opts.originFirst: true 时反过来源站优先（需要必然最新且未 purge 过的文件用）
+/* 数据取数：源站优先，确保拿到云函数刚写入的新数据；多个 jsDelivr 节点依次备用。
+   云函数直写仓库后 Pages 会更新，CDN 仅作容灾；tries 次 600ms 退避重试；
+   失败返回 null 不抛异常。opts.originFirst 保留兼容，默认也源站优先。
    window.__noCache（调试开关）: 加时间戳参数并 reload，绕过一切缓存 */
 async function fetchJSON(url, tries = 0, opts = {}) {
   const nc = opts.noCache || window.__noCache;
@@ -25,9 +24,7 @@ async function fetchJSON(url, tries = 0, opts = {}) {
     'https://gcore.jsdelivr.net/gh/zhanglaoliu18/annual-returns@main/',
     CDN,
   ];
-  const order = opts.originFirst
-    ? [url + b, ...cdns.map(base => base + url + b)]
-    : [...cdns.map(base => base + url + b), url + b];
+  const order = [url + b, ...cdns.map(base => base + url + b)];
   for (const u of order) {
     try {
       const r = await fetch(u, {cache: nc ? 'reload' : 'no-cache'});
