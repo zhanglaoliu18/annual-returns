@@ -1,6 +1,6 @@
 {
   "year": 2026,
-  "_comment": "大账户每日ETF盈亏：pnl_basis=price 表示 pnl 仅为价格盈亏；dividends / dividend_pnl 单独记录除息日现金分红，年度合计 = pnl + dividend_pnl。复投金额不参与分红收益，新份额从新快照生效日起计算。",
+  "_comment": "大账户每日ETF盈亏：pnl_basis=price 表示 pnl = Σ 当日生效快照份额×(不复权收盘−前收)，仅表示价格盈亏；dividends / dividend_pnl 单独记录除息日现金分红，年度合计 = pnl + dividend_pnl。复投金额不参与分红收益，新份额从新快照生效日起计算。",
   "days": [
     {
       "date": "2026-11-12",
@@ -449,7 +449,29 @@
         "sh563020": 1.2079
       },
       "pnl_basis": "price"
+    },
+    {
+      "date": "2026-12-25",
+      "closes": {
+        "sh513870": 2.089,
+        "sh563020": 1.214
+      },
+      "shares": {
+        "sh513870": 750200,
+        "sh563020": 2528400
+      },
+      "snapshot_date": "2026-12-17",
+      "pnl": 16670.8,
+      "pnl_basis": "price",
+      "premium": {
+        "sh513870": 17.31,
+        "sh563020": -0.02
+      },
+      "iopv": {
+        "sh513870": 1.7808,
+        "sh563020": 1.2143
+      }
     }
   ],
-  "updated_at": "2026-12-24 16:00:34"
+  "updated_at": "2026-12-25 15:10:03"
 }
